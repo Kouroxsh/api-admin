@@ -6,9 +6,12 @@ import (
 	"encoding/hex"
 	"fmt"
 	"html/template"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 // adminPassword guards /admin. Read once from env ADMIN_PASSWORD; the
@@ -29,6 +32,82 @@ func mustSessionToken() string {
 }
 
 const adminSessionCookie = "admin_session"
+
+// adminCSRFToken guards the admin forms against cross-site request
+// forgery. A random token minted at startup, rotated on every login and
+// logout, and checked (constant-time) on every state-changing admin
+// POST: login, order status, logout. Kept server-side only; the browser
+// only ever carries it inside a form it fetched from this server.
+var adminCSRFToken = mustSessionToken()
+
+func validCSRFToken(given string) bool {
+	if len(given) != len(adminCSRFToken) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(given), []byte(adminCSRFToken)) == 1
+}
+
+// Login rate limiting: 5 failed attempts from one IP, then a 15-minute
+// lockout. Only failures count; a successful login clears the record.
+const (
+	maxLoginFailures = 5
+	loginLockout     = 15 * time.Minute
+)
+
+type loginAttempt struct {
+	failures    int
+	lockedUntil time.Time
+}
+
+var (
+	loginAttemptsMu sync.Mutex
+	loginAttempts   = map[string]*loginAttempt{}
+)
+
+// clientIP returns the peer IP without the port. No proxy headers are
+// trusted: this demo is served directly, so RemoteAddr is the client.
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func loginLocked(ip string) bool {
+	loginAttemptsMu.Lock()
+	defer loginAttemptsMu.Unlock()
+	a, ok := loginAttempts[ip]
+	return ok && time.Now().Before(a.lockedUntil)
+}
+
+func recordLoginFailure(ip string) {
+	loginAttemptsMu.Lock()
+	defer loginAttemptsMu.Unlock()
+	a, ok := loginAttempts[ip]
+	if !ok {
+		a = &loginAttempt{}
+		loginAttempts[ip] = a
+	}
+	a.failures++
+	if a.failures >= maxLoginFailures {
+		a.lockedUntil = time.Now().Add(loginLockout)
+	}
+}
+
+func clearLoginFailures(ip string) {
+	loginAttemptsMu.Lock()
+	defer loginAttemptsMu.Unlock()
+	delete(loginAttempts, ip)
+}
+
+// resetLoginAttempts clears all rate-limit state. Used by tests so one
+// test's failed logins cannot lock out the next test's IP.
+func resetLoginAttempts() {
+	loginAttemptsMu.Lock()
+	defer loginAttemptsMu.Unlock()
+	loginAttempts = map[string]*loginAttempt{}
+}
 
 // requireAdmin redirects unauthenticated browsers to the login page.
 // The cookie value is compared in constant time.
@@ -60,6 +139,7 @@ var loginTemplate = template.Must(template.New("login").Parse(`<!DOCTYPE html>
 <h1>ورود به پنل مدیریت</h1>
 {{if .Error}}<p class="err">{{.Error}}</p>{{end}}
 <form method="POST" action="/admin/login">
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
   <label>رمز عبور<br><input type="password" name="password" autofocus></label><br>
   <button type="submit">ورود</button>
 </form>
@@ -67,22 +147,40 @@ var loginTemplate = template.Must(template.New("login").Parse(`<!DOCTYPE html>
 </html>`))
 
 // adminLoginHandler serves the login form (GET) and checks the password
-// (POST). On success it sets the session cookie and redirects to /admin.
+// (POST). A locked-out IP gets 429 before anything else is checked;
+// a bad CSRF token gets 403; only a wrong password counts toward the
+// lockout. On success it clears the failure record, rotates the CSRF
+// token, sets the session cookie and redirects to /admin.
 func adminLoginHandler(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_ = loginTemplate.Execute(w, map[string]string{"Error": r.URL.Query().Get("err")})
+		_ = loginTemplate.Execute(w, map[string]string{
+			"Error":     r.URL.Query().Get("err"),
+			"CSRFToken": adminCSRFToken,
+		})
 	case http.MethodPost:
+		ip := clientIP(r)
+		if loginLocked(ip) {
+			http.Error(w, "too many login attempts, try again later", http.StatusTooManyRequests)
+			return
+		}
 		if err := r.ParseForm(); err != nil {
 			http.Redirect(w, r, "/admin/login?err=فرم+خوانا+نیست", http.StatusSeeOther)
 			return
 		}
+		if !validCSRFToken(r.FormValue("csrf_token")) {
+			http.Error(w, "invalid CSRF token", http.StatusForbidden)
+			return
+		}
 		given := r.FormValue("password")
 		if len(given) != len(adminPassword) || subtle.ConstantTimeCompare([]byte(given), []byte(adminPassword)) != 1 {
+			recordLoginFailure(ip)
 			http.Redirect(w, r, "/admin/login?err=رمز+عبور+اشتباه+است", http.StatusSeeOther)
 			return
 		}
+		clearLoginFailures(ip)
+		adminCSRFToken = mustSessionToken()
 		http.SetCookie(w, &http.Cookie{
 			Name:     adminSessionCookie,
 			Value:    adminSessionToken,
@@ -97,10 +195,24 @@ func adminLoginHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// adminLogoutHandler clears the session cookie and rotates the server
-// token, so a cookie copied before logout stops working.
+// adminLogoutHandler clears the session cookie and rotates both the
+// server session token and the CSRF token, so a cookie or a form copied
+// before logout stops working. POST only, with a valid CSRF token.
 func adminLogoutHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		fail(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Redirect(w, r, "/admin?err=فرم+خوانا+نیست", http.StatusSeeOther)
+		return
+	}
+	if !validCSRFToken(r.FormValue("csrf_token")) {
+		http.Error(w, "invalid CSRF token", http.StatusForbidden)
+		return
+	}
 	adminSessionToken = mustSessionToken()
+	adminCSRFToken = mustSessionToken()
 	http.SetCookie(w, &http.Cookie{
 		Name:   adminSessionCookie,
 		Value:  "",
@@ -136,7 +248,11 @@ var adminTemplate = template.Must(template.New("admin").Parse(`<!DOCTYPE html>
 </head>
 <body>
 <h1>پنل مدیریت فروشگاه — نمونه نمایشی</h1>
-<p class="muted">داده‌ها در فایل SQLite ذخیره می‌شوند؛ با خاموش شدن سرور پاک نمی‌شوند. <a href="/admin/logout">خروج</a></p>
+<p class="muted">داده‌ها در فایل SQLite ذخیره می‌شوند؛ با خاموش شدن سرور پاک نمی‌شوند.
+<form method="POST" action="/admin/logout" style="display:inline">
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  <button type="submit">خروج</button>
+</form></p>
 
 {{if .Message}}<p class="msg">{{.Message}}</p>{{end}}
 {{if .Error}}<p class="err">{{.Error}}</p>{{end}}
@@ -164,6 +280,7 @@ var adminTemplate = template.Must(template.New("admin").Parse(`<!DOCTYPE html>
     <td>{{.ID}}</td><td>{{.ProductID}}</td><td>{{.Qty}}</td><td>{{.Total}}</td><td>{{.Status}}</td>
     <td>
       <form method="POST" action="/admin/orders/{{.ID}}/status" style="display:inline">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
         <select name="status">
           <option value="pending"   {{if eq .Status "pending"}}selected{{end}}>در انتظار</option>
           <option value="paid"      {{if eq .Status "paid"}}selected{{end}}>پرداخت‌شده</option>
@@ -199,6 +316,7 @@ type adminData struct {
 	Revenue      int
 	Message      string
 	Error        string
+	CSRFToken    string
 }
 
 func adminHandler(svc *Service) http.HandlerFunc {
@@ -225,6 +343,7 @@ func adminHandler(svc *Service) http.HandlerFunc {
 			Revenue:      rev,
 			Message:      r.URL.Query().Get("msg"),
 			Error:        r.URL.Query().Get("err"),
+			CSRFToken:    adminCSRFToken,
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if err := adminTemplate.Execute(w, data); err != nil {
@@ -251,6 +370,10 @@ func adminOrderStatusHandler(svc *Service) http.HandlerFunc {
 		}
 		if err := r.ParseForm(); err != nil {
 			http.Redirect(w, r, "/admin?err=فرم+خوانا+نیست", http.StatusSeeOther)
+			return
+		}
+		if !validCSRFToken(r.FormValue("csrf_token")) {
+			http.Error(w, "invalid CSRF token", http.StatusForbidden)
 			return
 		}
 		status := r.FormValue("status")
