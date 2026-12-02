@@ -1,55 +1,55 @@
-# api-admin-demo
+# api-admin
 
-بک‌اند یه فروشگاه کوچیک با Go: API برای محصول و سفارش، دیتابیس SQLite، و یه پنل مدیریت که سفارش‌ها رو نشون می‌ده و وضعیتشون رو عوض می‌کنه.
+Backend for a small shop in Go: an API for products and orders, a SQLite database, and an admin panel that shows orders and changes their status.
 
-## اجرا
+## Run
 
-Go 1.26 لازم داره.
+Requires Go 1.26.
 
 ```bash
 go run .
 ```
 
-سرور روی `http://localhost:8080` بالا میاد و خودش سه تا محصول و دو تا سفارش نمونه می‌سازه. پنل مدیریت اینجاست: `http://localhost:8080/admin` (رمز پیش‌فرض: `admin-demo`).
+The server starts on `http://localhost:8080` and seeds itself with three products and two sample orders. The admin panel is at `http://localhost:8080/admin` (default password: `admin-demo`).
 
-تست:
+Tests:
 
 ```bash
 go test ./...
 ```
 
-با داکر:
+With Docker:
 
 ```bash
 docker compose up --build
 ```
 
-## چی داره
+## What's inside
 
-- CRUD کامل محصول و سفارش؛ سفارش مبلغ رو از قیمت محصول حساب می‌کنه و موجودی رو کم می‌کنه
-- احراز هویت API با هدر `X-API-Key` و ورود به پنل با رمز عبور و کوکی نشست
-- صفحه‌بندی و مرتب‌سازی تو لیست‌ها (`?page=` و `?sort=`)
-- لاگ هر درخواست و اندپوینت سلامت `/healthz`
-- ۱۸ تا تست، از جمله یه تست یکپارچه که سرور واقعی رو بالا میاره و با HTTP واقعی بهش درخواست می‌زنه
+- Full CRUD for products and orders; an order's total is calculated from product prices and stock is decremented
+- API auth with an `X-API-Key` header, admin login with a password and session cookie
+- Pagination and sorting on list endpoints (`?page=` and `?sort=`)
+- Request logging and a `/healthz` health endpoint
+- 18 tests, including an integration test that starts a real server and hits it over real HTTP
 
 ## API
 
-همه‌ی جواب‌ها یه قالب دارن: `{"ok": true, "data": ...}` یا `{"ok": false, "error": "..."}`. لیست‌ها یه شیء `meta` هم دارن (صفحه، تعداد کل، تعداد صفحه‌ها).
+All responses share one shape: `{"ok": true, "data": ...}` or `{"ok": false, "error": "..."}`. Lists also carry a `meta` object (page, total, pages).
 
-| روش | مسیر | چیکار می‌کنه |
+| Method | Path | What it does |
 | --- | --- | --- |
-| GET | `/healthz` | سلامت سرویس |
-| GET | `/api/products` | لیست محصولات (`?q=` جستجو، `?sort=name\|price\|created`، `?page=`، `?per_page=`) |
-| POST | `/api/products` | ساخت محصول |
-| GET | `/api/products/{id}` | یه محصول |
-| PUT | `/api/products/{id}` | ویرایش محصول |
-| DELETE | `/api/products/{id}` | حذف محصول |
-| GET | `/api/orders` | لیست سفارش‌ها (`?sort=created\|total`) |
-| POST | `/api/orders` | ساخت سفارش |
-| GET | `/api/orders/{id}` | یه سفارش |
-| POST | `/api/orders/{id}/status` | تغییر وضعیت (`pending`، `paid`، `shipped`، `cancelled`) |
+| GET | `/healthz` | Service health |
+| GET | `/api/products` | List products (`?q=` search, `?sort=name\|price\|created`, `?page=`, `?per_page=`) |
+| POST | `/api/products` | Create a product |
+| GET | `/api/products/{id}` | One product |
+| PUT | `/api/products/{id}` | Edit a product |
+| DELETE | `/api/products/{id}` | Delete a product |
+| GET | `/api/orders` | List orders (`?sort=created\|total`) |
+| POST | `/api/orders` | Create an order |
+| GET | `/api/orders/{id}` | One order |
+| POST | `/api/orders/{id}/status` | Change status (`pending`, `paid`, `shipped`, `cancelled`) |
 
-یه مثال:
+An example:
 
 ```bash
 curl -H "X-API-Key: demo-secret-key" http://localhost:8080/api/products
@@ -59,17 +59,17 @@ curl -H "X-API-Key: demo-secret-key" http://localhost:8080/api/products
 {"data":[{"id":1,"sku":"KB-001","name":"کیبورد مکانیکی","price":2850000,"stock":10}],"meta":{"page":1,"per_page":20,"total":3,"pages":1},"ok":true}
 ```
 
-## تنظیمات
+## Configuration
 
-| متغیر | پیش‌فرض | چی عوض می‌کنه |
+| Variable | Default | What it changes |
 | --- | --- | --- |
-| `ADDR` | `:8080` | آدرسی که سرور گوش می‌ده |
-| `DB_PATH` | `shop.db` | مسیر فایل دیتابیس |
-| `API_KEY` | `demo-secret-key` | کلید API برای `/api/*` |
-| `ADMIN_PASSWORD` | `admin-demo` | رمز ورود به پنل |
+| `ADDR` | `:8080` | Address the server listens on |
+| `DB_PATH` | `shop.db` | Path of the database file |
+| `API_KEY` | `demo-secret-key` | API key for `/api/*` |
+| `ADMIN_PASSWORD` | `admin-demo` | Password for the admin panel |
 
-مقادیر پیش‌فرض فقط برای اجرای نمایشی روی دستگاه خودته؛ برای هر استفاده‌ی دیگه‌ای عوضشون کن.
+Defaults are only for running the sample on your own machine; change them for any other use.
 
-## چی نیست
+## What it's not
 
-یه نمونه‌ی نمایشیه، نه سیستم آماده‌ی تولید. یه فایل SQLite، یه مدیر، یه کلید API ثابت. بدون HTTPS و بدون محدودیت نرخ. ایمیج داکرش روی ماشینی که این نمونه ساخته شد بیلد نشد (دانلود ایمیج پایه از Docker Hub اونجا مسدود بود)؛ بیلد روی GitHub Actions انجام می‌شه.
+A sample project, not a production-ready system. One SQLite file, one admin, one fixed API key. No HTTPS and no rate limiting. Its Docker image was not built on the machine where this sample was made (pulling the base image from Docker Hub was blocked there); the build runs on GitHub Actions.
