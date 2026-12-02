@@ -1,0 +1,5 @@
+/api-admin-demo
+shop.db
+shop.db-shm
+shop.db-wal
+.env
