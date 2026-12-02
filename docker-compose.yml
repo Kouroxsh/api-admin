@@ -1,0 +1,15 @@
+services:
+  api-admin-demo:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      ADDR: ":8080"
+      DB_PATH: /data/shop.db
+      API_KEY: ${API_KEY:-demo-secret-key}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin-demo}
+    volumes:
+      - shop-data:/data
+
+volumes:
+  shop-data:
