@@ -28,9 +28,10 @@ docker compose up --build
 
 - Full CRUD for products and orders; an order's total is calculated from product prices and stock is decremented
 - API auth with an `X-API-Key` header, admin login with a password and session cookie
+- Admin login is rate-limited (5 failed attempts, then a 15-minute lockout) and dashboard forms carry a CSRF token
 - Pagination and sorting on list endpoints (`?page=` and `?sort=`)
 - Request logging and a `/healthz` health endpoint
-- 18 tests, including an integration test that starts a real server and hits it over real HTTP
+- 22 tests, including an integration test that starts a real server and hits it over real HTTP
 
 ## API
 
@@ -72,4 +73,4 @@ Defaults are only for running the sample on your own machine; change them for an
 
 ## What it's not
 
-A sample project, not a production-ready system. One SQLite file, one admin, one fixed API key. No HTTPS and no rate limiting. Its Docker image was not built on the machine where this sample was made (pulling the base image from Docker Hub was blocked there); the build runs on GitHub Actions.
+A sample project, not a production-ready system. One SQLite file, one admin, one fixed API key. No HTTPS. Admin login is rate-limited and dashboard forms are protected with a CSRF token. Its Docker image was not built on the machine where this sample was made (pulling the base image from Docker Hub was blocked there); the build runs on GitHub Actions.
