@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -17,6 +18,7 @@ const testAdminPassword = "admin-demo"
 // throwaway SQLite database.
 func newTestServer(t *testing.T) (*Service, http.Handler) {
 	t.Helper()
+	resetLoginAttempts()
 	dbPath := filepath.Join(t.TempDir(), "test.db")
 	store, err := OpenStore("file:" + dbPath)
 	if err != nil {
@@ -54,10 +56,31 @@ func decodeBody(t *testing.T, rr *httptest.ResponseRecorder) map[string]any {
 	return m
 }
 
+// csrfTokenFrom fetches a page (login form or dashboard) and extracts
+// the hidden csrf_token value, the way a real browser would.
+func csrfTokenFrom(t *testing.T, h http.Handler, path string, cookie *http.Cookie) string {
+	t.Helper()
+	req := httptest.NewRequest("GET", path, nil)
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET %s: expected 200, got %d", path, rr.Code)
+	}
+	m := regexp.MustCompile(`name="csrf_token" value="([^"]+)"`).FindStringSubmatch(rr.Body.String())
+	if m == nil {
+		t.Fatalf("GET %s: no csrf_token in page", path)
+	}
+	return m[1]
+}
+
 // loginAdmin performs a real admin login and returns the session cookie.
 func loginAdmin(t *testing.T, h http.Handler) *http.Cookie {
 	t.Helper()
-	form := strings.NewReader("password=" + testAdminPassword)
+	token := csrfTokenFrom(t, h, "/admin/login", nil)
+	form := strings.NewReader("password=" + testAdminPassword + "&csrf_token=" + token)
 	req := httptest.NewRequest("POST", "/admin/login", form)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rr := httptest.NewRecorder()
@@ -270,7 +293,7 @@ func TestAdminDashboard(t *testing.T) {
 	}
 
 	// Wrong password does not log in.
-	form := strings.NewReader("password=wrong")
+	form := strings.NewReader("password=wrong&csrf_token=" + csrfTokenFrom(t, h, "/admin/login", nil))
 	req = httptest.NewRequest("POST", "/admin/login", form)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rr = httptest.NewRecorder()
@@ -295,8 +318,10 @@ func TestAdminDashboard(t *testing.T) {
 		}
 	}
 
-	// Change order status through the dashboard form (POST, session cookie).
-	form = strings.NewReader("status=shipped")
+	// Change order status through the dashboard form (POST, session cookie,
+	// CSRF token from the dashboard).
+	token := csrfTokenFrom(t, h, "/admin", cookie)
+	form = strings.NewReader("status=shipped&csrf_token=" + token)
 	req = httptest.NewRequest("POST", "/admin/orders/1/status", form)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(cookie)
@@ -310,7 +335,9 @@ func TestAdminDashboard(t *testing.T) {
 	}
 
 	// Logout clears the session: /admin redirects again.
-	req = httptest.NewRequest("GET", "/admin/logout", nil)
+	token = csrfTokenFrom(t, h, "/admin", cookie)
+	req = httptest.NewRequest("POST", "/admin/logout", strings.NewReader("csrf_token="+token))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(cookie)
 	rr = httptest.NewRecorder()
 	h.ServeHTTP(rr, req)
@@ -554,7 +581,9 @@ func TestLogoutInvalidatesSession(t *testing.T) {
 		t.Fatalf("admin before logout: expected 200, got %d", rr.Code)
 	}
 	// Logout, then the same cookie must no longer work.
-	req = httptest.NewRequest("GET", "/admin/logout", nil)
+	token := csrfTokenFrom(t, h, "/admin", cookie)
+	req = httptest.NewRequest("POST", "/admin/logout", strings.NewReader("csrf_token="+token))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(cookie)
 	rr = httptest.NewRecorder()
 	h.ServeHTTP(rr, req)
