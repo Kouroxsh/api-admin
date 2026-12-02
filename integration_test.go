@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -134,8 +135,22 @@ func TestIntegrationRealServer(t *testing.T) {
 	}
 
 	// Login through the form, then the dashboard loads over real HTTP.
-	form := url.Values{"password": {testAdminPassword}}
-	resp, err := noRedirect.PostForm(srv.URL+"/admin/login", form)
+	// First fetch the login page for its CSRF token, like a browser would.
+	resp, err := noRedirect.Get(srv.URL + "/admin/login")
+	if err != nil {
+		t.Fatalf("login page GET: %v", err)
+	}
+	loginBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login page: expected 200, got %d", resp.StatusCode)
+	}
+	m := regexp.MustCompile(`name="csrf_token" value="([^"]+)"`).FindSubmatch(loginBody)
+	if m == nil {
+		t.Fatal("login page: no csrf_token found")
+	}
+	form := url.Values{"password": {testAdminPassword}, "csrf_token": {string(m[1])}}
+	resp, err = noRedirect.PostForm(srv.URL+"/admin/login", form)
 	if err != nil {
 		t.Fatalf("login POST: %v", err)
 	}
