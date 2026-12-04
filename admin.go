@@ -4,10 +4,12 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"html/template"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,10 +20,95 @@ import (
 // default is only for local demo runs and is documented in the README.
 var adminPassword = envOr("ADMIN_PASSWORD", "admin-demo")
 
-// adminSessionToken is a random token minted at startup. A successful
-// login sets it as an HttpOnly cookie; the server never stores a password
-// in a cookie and never keeps a user table — this demo has one admin.
-var adminSessionToken = mustSessionToken()
+// adminSession holds the single admin session's tokens, all behind one
+// mutex — the token globals used to be rotated with no lock at all, a
+// data race. This demo has exactly one admin: a successful login mints
+// fresh tokens, logout clears them, so a cookie or a form copied
+// before either event stops working.
+type adminSession struct {
+	mu           sync.Mutex
+	sessionToken string               // compared against the admin_session cookie
+	csrfToken    string               // checked on dashboard and logout POSTs
+	loginTokens  map[string]time.Time // one-time login tokens -> expiry
+}
+
+var session = &adminSession{
+	sessionToken: mustSessionToken(),
+	csrfToken:    mustSessionToken(),
+	loginTokens:  map[string]time.Time{},
+}
+
+// token returns the current session token.
+func (s *adminSession) token() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sessionToken
+}
+
+// csrf returns the current session CSRF token.
+func (s *adminSession) csrf() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.csrfToken
+}
+
+// rotate mints fresh session and CSRF tokens: called on login, and on
+// logout (which "clears" the session by making the old tokens useless).
+func (s *adminSession) rotate() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sessionToken = mustSessionToken()
+	s.csrfToken = mustSessionToken()
+}
+
+// loginTokenTTL is how long a one-time login token stays usable.
+const loginTokenTTL = 10 * time.Minute
+
+// mintLoginToken creates a one-time token for the login form: random,
+// single-use, valid for 10 minutes. The login page must never carry
+// the session CSRF token — anyone can fetch that page, and the token
+// in it would be the same one the dashboard forms use.
+func (s *adminSession) mintLoginToken() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pruneLoginTokensLocked()
+	tok := mustSessionToken()
+	s.loginTokens[tok] = time.Now().Add(loginTokenTTL)
+	return tok
+}
+
+// consumeLoginToken checks a login token and deletes it: one use only,
+// whether the login that follows succeeds or not.
+func (s *adminSession) consumeLoginToken(tok string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	expiry, ok := s.loginTokens[tok]
+	if !ok {
+		return false
+	}
+	delete(s.loginTokens, tok)
+	return time.Now().Before(expiry)
+}
+
+// pruneLoginTokensLocked drops expired login tokens. Call with mu held.
+func (s *adminSession) pruneLoginTokensLocked() {
+	now := time.Now()
+	for tok, expiry := range s.loginTokens {
+		if now.After(expiry) {
+			delete(s.loginTokens, tok)
+		}
+	}
+}
+
+// validCSRFToken checks a token from a dashboard or logout form
+// against the current session CSRF token, in constant time.
+func validCSRFToken(given string) bool {
+	tok := session.csrf()
+	if len(given) != len(tok) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(given), []byte(tok)) == 1
+}
 
 func mustSessionToken() string {
 	b := make([]byte, 32)
@@ -32,20 +119,6 @@ func mustSessionToken() string {
 }
 
 const adminSessionCookie = "admin_session"
-
-// adminCSRFToken guards the admin forms against cross-site request
-// forgery. A random token minted at startup, rotated on every login and
-// logout, and checked (constant-time) on every state-changing admin
-// POST: login, order status, logout. Kept server-side only; the browser
-// only ever carries it inside a form it fetched from this server.
-var adminCSRFToken = mustSessionToken()
-
-func validCSRFToken(given string) bool {
-	if len(given) != len(adminCSRFToken) {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(given), []byte(adminCSRFToken)) == 1
-}
 
 // Login rate limiting: 5 failed attempts from one IP, then a 15-minute
 // lockout. Only failures count; a successful login clears the record.
@@ -114,7 +187,7 @@ func resetLoginAttempts() {
 func requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		c, err := r.Cookie(adminSessionCookie)
-		if err != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(adminSessionToken)) != 1 {
+		if err != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(session.token())) != 1 {
 			http.Redirect(w, r, "/admin/login", http.StatusSeeOther)
 			return
 		}
@@ -148,16 +221,18 @@ var loginTemplate = template.Must(template.New("login").Parse(`<!DOCTYPE html>
 
 // adminLoginHandler serves the login form (GET) and checks the password
 // (POST). A locked-out IP gets 429 before anything else is checked;
-// a bad CSRF token gets 403; only a wrong password counts toward the
-// lockout. On success it clears the failure record, rotates the CSRF
-// token, sets the session cookie and redirects to /admin.
+// a bad or reused login token gets 403; only a wrong password counts
+// toward the lockout. The form carries a one-time login token, never
+// the session CSRF token. On success it clears the failure record,
+// mints fresh session and CSRF tokens, sets the session cookie and
+// redirects to /admin.
 func adminLoginHandler(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_ = loginTemplate.Execute(w, map[string]string{
 			"Error":     r.URL.Query().Get("err"),
-			"CSRFToken": adminCSRFToken,
+			"CSRFToken": session.mintLoginToken(),
 		})
 	case http.MethodPost:
 		ip := clientIP(r)
@@ -169,8 +244,8 @@ func adminLoginHandler(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/admin/login?err=فرم+خوانا+نیست", http.StatusSeeOther)
 			return
 		}
-		if !validCSRFToken(r.FormValue("csrf_token")) {
-			http.Error(w, "invalid CSRF token", http.StatusForbidden)
+		if !session.consumeLoginToken(r.FormValue("csrf_token")) {
+			http.Error(w, "invalid or expired login token", http.StatusForbidden)
 			return
 		}
 		given := r.FormValue("password")
@@ -180,10 +255,10 @@ func adminLoginHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		clearLoginFailures(ip)
-		adminCSRFToken = mustSessionToken()
+		session.rotate()
 		http.SetCookie(w, &http.Cookie{
 			Name:     adminSessionCookie,
-			Value:    adminSessionToken,
+			Value:    session.token(),
 			Path:     "/admin",
 			HttpOnly: true,
 			SameSite: http.SameSiteLaxMode,
@@ -211,8 +286,7 @@ func adminLogoutHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid CSRF token", http.StatusForbidden)
 		return
 	}
-	adminSessionToken = mustSessionToken()
-	adminCSRFToken = mustSessionToken()
+	session.rotate()
 	http.SetCookie(w, &http.Cookie{
 		Name:   adminSessionCookie,
 		Value:  "",
@@ -343,7 +417,7 @@ func adminHandler(svc *Service) http.HandlerFunc {
 			Revenue:      rev,
 			Message:      r.URL.Query().Get("msg"),
 			Error:        r.URL.Query().Get("err"),
-			CSRFToken:    adminCSRFToken,
+			CSRFToken:    session.csrf(),
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if err := adminTemplate.Execute(w, data); err != nil {
@@ -382,7 +456,11 @@ func adminOrderStatusHandler(svc *Service) http.HandlerFunc {
 			return
 		}
 		if _, err := svc.SetOrderStatus(id, status); err != nil {
-			http.Redirect(w, r, "/admin?err=سفارش+یافت+نشد", http.StatusSeeOther)
+			if errors.Is(err, ErrNotFound) {
+				http.Redirect(w, r, "/admin?err=سفارش+یافت+نشد", http.StatusSeeOther)
+				return
+			}
+			http.Redirect(w, r, "/admin?err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
 			return
 		}
 		http.Redirect(w, r, fmt.Sprintf("/admin?msg=وضعیت+سفارش+%d+به+%s+تغییر+کرد", id, status), http.StatusSeeOther)
