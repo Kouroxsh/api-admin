@@ -293,20 +293,64 @@ func (s *Store) ListOrders(params ListParams) ([]Order, int, error) {
 	return out, total, rows.Err()
 }
 
+// allowedTransitions is the order state machine: an order moves
+// forward pending -> paid -> shipped, and can be cancelled from
+// pending or paid. shipped and cancelled are terminal — nothing
+// moves out of them, including back to the same status.
+var allowedTransitions = map[string]map[string]bool{
+	"pending":   {"paid": true, "cancelled": true},
+	"paid":      {"shipped": true, "cancelled": true},
+	"shipped":   {},
+	"cancelled": {},
+}
+
+// SetOrderStatus moves an order to a new status, enforcing the state
+// machine, and restores the product's stock when an order is
+// cancelled. Everything happens in one transaction, so stock and
+// status can never disagree.
 func (s *Store) SetOrderStatus(id int, status string) (Order, error) {
 	if !validStatuses[status] {
 		return Order{}, fmt.Errorf("invalid status: must be pending, paid, shipped or cancelled")
 	}
-	res, err := s.db.Exec(`UPDATE orders SET status = ? WHERE id = ?`, status, id)
+	tx, err := s.db.Begin()
 	if err != nil {
 		return Order{}, err
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return Order{}, err
-	}
-	if n == 0 {
+	defer tx.Rollback()
+
+	var cur string
+	var productID, qty int
+	err = tx.QueryRow(
+		`SELECT product_id, qty, status FROM orders WHERE id = ?`, id,
+	).Scan(&productID, &qty, &cur)
+	if err == sql.ErrNoRows {
 		return Order{}, ErrNotFound
+	}
+	if err != nil {
+		return Order{}, err
+	}
+	if !allowedTransitions[cur][status] {
+		if cur == "shipped" || cur == "cancelled" {
+			return Order{}, fmt.Errorf("order is %s, status cannot change", cur)
+		}
+		return Order{}, fmt.Errorf("cannot change order status from %s to %s", cur, status)
+	}
+	if status == "cancelled" {
+		// The stock was decremented when the order was created;
+		// cancelling gives it back.
+		if _, err := tx.Exec(
+			`UPDATE products SET stock = stock + ? WHERE id = ?`, qty, productID,
+		); err != nil {
+			return Order{}, err
+		}
+	}
+	if _, err := tx.Exec(
+		`UPDATE orders SET status = ? WHERE id = ?`, status, id,
+	); err != nil {
+		return Order{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Order{}, err
 	}
 	return s.GetOrder(id)
 }
