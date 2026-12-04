@@ -27,11 +27,13 @@ docker compose up --build
 ## What's inside
 
 - Full CRUD for products and orders; an order's total is calculated from product prices and stock is decremented
+- Orders follow a state machine (`pending` → `paid` → `shipped`, cancellable from `pending`/`paid`); cancelling an order restores its stock, and `shipped`/`cancelled` are terminal
 - API auth with an `X-API-Key` header, admin login with a password and session cookie
-- Admin login is rate-limited (5 failed attempts, then a 15-minute lockout) and dashboard forms carry a CSRF token
+- Admin login is rate-limited (5 failed attempts, then a 15-minute lockout); the login form carries a one-time token, and dashboard forms carry a per-session CSRF token that is rotated on login and logout
+- HTTP server timeouts (5s headers, 10s read/write, 60s idle)
 - Pagination and sorting on list endpoints (`?page=` and `?sort=`)
 - Request logging and a `/healthz` health endpoint
-- 22 tests, including an integration test that starts a real server and hits it over real HTTP
+- 30 tests, including an integration test that starts a real server and hits it over real HTTP
 
 ## API
 
@@ -48,7 +50,7 @@ All responses share one shape: `{"ok": true, "data": ...}` or `{"ok": false, "er
 | GET | `/api/orders` | List orders (`?sort=created\|total`) |
 | POST | `/api/orders` | Create an order |
 | GET | `/api/orders/{id}` | One order |
-| POST | `/api/orders/{id}/status` | Change status (`pending`, `paid`, `shipped`, `cancelled`) |
+| POST | `/api/orders/{id}/status` | Change status (`pending`, `paid`, `shipped`, `cancelled`) — the order state machine is enforced: `pending` → `paid`/`cancelled`, `paid` → `shipped`/`cancelled`, `shipped`/`cancelled` are terminal, and cancelling restores stock |
 
 An example:
 
