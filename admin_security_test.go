@@ -9,8 +9,10 @@ import (
 
 func TestLoginRateLimit(t *testing.T) {
 	_, h := newTestServer(t)
-	token := csrfTokenFrom(t, h, "/admin/login", nil)
+	// Login tokens are one-time: fetch a fresh one for every attempt,
+	// the way a browser loading the form each time would.
 	post := func(password string) int {
+		token := csrfTokenFrom(t, h, "/admin/login", nil)
 		form := strings.NewReader("password=" + password + "&csrf_token=" + token)
 		req := httptest.NewRequest("POST", "/admin/login", form)
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -43,7 +45,7 @@ func TestAdminStatusRequiresCSRF(t *testing.T) {
 
 	// Order 2 is the seeded pending order (order 1 is already paid).
 	// Status POST without a token is rejected and changes nothing.
-	form := strings.NewReader("status=shipped")
+	form := strings.NewReader("status=paid")
 	req := httptest.NewRequest("POST", "/admin/orders/2/status", form)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(cookie)
@@ -57,7 +59,7 @@ func TestAdminStatusRequiresCSRF(t *testing.T) {
 	}
 
 	// A wrong token is rejected too.
-	form = strings.NewReader("status=shipped&csrf_token=not-a-real-token")
+	form = strings.NewReader("status=paid&csrf_token=not-a-real-token")
 	req = httptest.NewRequest("POST", "/admin/orders/2/status", form)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(cookie)
@@ -67,9 +69,10 @@ func TestAdminStatusRequiresCSRF(t *testing.T) {
 		t.Fatalf("status with bad token: expected 403, got %d", rr.Code)
 	}
 
-	// With the token from the dashboard it works.
+	// With the token from the dashboard it works (pending -> paid is a
+	// legal transition).
 	token := csrfTokenFrom(t, h, "/admin", cookie)
-	form = strings.NewReader("status=shipped&csrf_token=" + token)
+	form = strings.NewReader("status=paid&csrf_token=" + token)
 	req = httptest.NewRequest("POST", "/admin/orders/2/status", form)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(cookie)
@@ -78,8 +81,8 @@ func TestAdminStatusRequiresCSRF(t *testing.T) {
 	if rr.Code != http.StatusSeeOther {
 		t.Fatalf("status with token: expected 303, got %d", rr.Code)
 	}
-	if o, _ := svc.GetOrder(2); o.Status != "shipped" {
-		t.Fatalf("expected order 2 shipped, got %s", o.Status)
+	if o, _ := svc.GetOrder(2); o.Status != "paid" {
+		t.Fatalf("expected order 2 paid, got %s", o.Status)
 	}
 }
 
@@ -146,5 +149,49 @@ func TestLoginRequiresCSRF(t *testing.T) {
 	}
 	if len(rr.Result().Cookies()) != 0 {
 		t.Fatal("login without token must not set a session cookie")
+	}
+}
+
+func TestLoginTokenSingleUse(t *testing.T) {
+	_, h := newTestServer(t)
+	token := csrfTokenFrom(t, h, "/admin/login", nil)
+	post := func() int {
+		form := strings.NewReader("password=" + testAdminPassword + "&csrf_token=" + token)
+		req := httptest.NewRequest("POST", "/admin/login", form)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		return rr.Code
+	}
+	// First use works.
+	if code := post(); code != http.StatusSeeOther {
+		t.Fatalf("first login with token: expected 303, got %d", code)
+	}
+	// The same token a second time is rejected, even with the right password.
+	if code := post(); code != http.StatusForbidden {
+		t.Fatalf("reused login token: expected 403, got %d", code)
+	}
+}
+
+func TestDashboardRejectsLoginToken(t *testing.T) {
+	svc, h := newTestServer(t)
+	if err := svc.Seed(); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	cookie := loginAdmin(t, h)
+	// A one-time login token is not the session CSRF token: using it on
+	// a dashboard form must fail and change nothing.
+	loginToken := csrfTokenFrom(t, h, "/admin/login", nil)
+	form := strings.NewReader("status=paid&csrf_token=" + loginToken)
+	req := httptest.NewRequest("POST", "/admin/orders/2/status", form)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(cookie)
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("status with login token: expected 403, got %d", rr.Code)
+	}
+	if o, _ := svc.GetOrder(2); o.Status != "pending" {
+		t.Fatalf("status with login token must not change the order, got %s", o.Status)
 	}
 }
