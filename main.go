@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"time"
 )
 
 // buildMux wires every route. Kept separate from main so tests can build
@@ -44,5 +45,16 @@ func main() {
 	fmt.Printf("listening on http://localhost%s\n", addr)
 	fmt.Printf("dashboard: http://localhost%s/admin\n", addr)
 	fmt.Printf("health:    http://localhost%s/healthz\n", addr)
-	log.Fatal(http.ListenAndServe(addr, buildMux(svc)))
+	// Timeouts bound how long a client can hold a connection: without
+	// them a slow reader can keep a handler (and, with one SQLite
+	// connection, the whole store) busy forever.
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           buildMux(svc),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	log.Fatal(srv.ListenAndServe())
 }
