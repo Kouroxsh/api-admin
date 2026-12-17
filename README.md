@@ -2,12 +2,6 @@
 
 Backend for a small shop in Go: an API for products and orders, a SQLite database, and an admin panel that shows orders and changes their status.
 
-## Business use case
-
-A small shop needs one place to manage products, inventory and incoming orders. This sample demonstrates a foundation for a custom order-management backend or an integration with an existing storefront.
-
-**Demo walkthrough:** start the server with the instructions below, open the local admin dashboard, review the seeded orders, update an order's status, and inspect the product and order API. For local demonstration only; use the configuration and deployment limitations below before adapting it for real customers.
-
 ## Run
 
 Requires Go 1.26.
@@ -17,6 +11,8 @@ go run .
 ```
 
 The server starts on `http://localhost:8080` and seeds itself with three products and two sample orders. The admin panel is at `http://localhost:8080/admin` (default password: `admin-demo`).
+
+Try changing a sample order's status in the admin panel and checking the corresponding product stock.
 
 Tests:
 
