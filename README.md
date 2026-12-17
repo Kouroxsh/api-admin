@@ -2,6 +2,12 @@
 
 Backend for a small shop in Go: an API for products and orders, a SQLite database, and an admin panel that shows orders and changes their status.
 
+## Demo walkthrough
+
+[Architecture, local run instructions and verification status](docs/DEMO.md).
+
+![Shop API architecture](docs/preview.png)
+
 ## Run
 
 Requires Go 1.26.
