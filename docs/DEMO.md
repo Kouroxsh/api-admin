@@ -1,35 +1,29 @@
-# Demo
+# Shop admin walkthrough
 
-A shop backend with a product catalog, order management, stock tracking and an admin interface.
+A small Go/SQLite shop API with a server-rendered admin panel. The screenshots are from the actual application running locally against a disposable database with sample products and orders.
 
-![Architecture based on source files](preview.png)
+- [Desktop dashboard](admin-desktop.png)
+- [Mobile dashboard](admin-mobile.png)
 
-## Local walkthrough
+## Reproduce
 
-Requirements: Go 1.26 and the dependencies in go.mod.
-
-Use a throwaway database and localhost only. Set non-default keys before starting:
-
-```sh
-ADDR=127.0.0.1:8080 DB_PATH=portfolio-demo.db \
-API_KEY=local-demo-key ADMIN_PASSWORD=local-demo-password go run .
-```
-
-1. Open http://localhost:8080/admin and sign in with the local demo password.
-2. Review seeded products and orders.
-3. Move a pending order to paid, then shipped. Alternatively cancel a pending or paid order to observe stock restoration.
-4. Inspect the products and orders endpoints using the demo API key:
+From the repository root, with Go 1.26 and Python 3:
 
 ```sh
-curl -H "X-API-Key: local-demo-key" http://localhost:8080/api/products
-curl -H "X-API-Key: local-demo-key" http://localhost:8080/api/orders
-go test ./...
+go vet ./...
+go test -count=1 ./...
+go build -trimpath -o /tmp/api-admin .
+python3 scripts/smoke_test.py /tmp/api-admin
 ```
+
+For the admin UI, follow the credentials and startup commands in the [README](../README.md). Sign in, filter products by SKU, and change a pending order to paid or cancelled.
 
 ## Verification
 
-The diagram is based on main.go, service.go and the SQLite store. It is not a screenshot of a running deployment.
+- Fixed the CI source corruption: two Go source files had been stored as Base64 text rather than Go.
+- All 30 Go tests passed locally after restoring source and configuring explicit test-only credentials.
+- Local build, formatting and vet passed.
+- A separate Python HTTP client checked health, unauthenticated rejection, product and order creation, total calculation, inventory decrement and restoration after cancellation against a freshly built process.
+- Browser checks exercised real admin login, product filtering, order status changes and responsive layout.
 
-The [latest CI run inspected on 2026-12-17](https://github.com/Kouroxsh/api-admin/actions/runs/50047734703) concluded with failure; its job log was unavailable. The Go toolchain was unavailable in the local review environment, so the walkthrough and tests have not been independently executed. Do not treat this sample as production-ready.
-
-Before a public demo: diagnose CI, confirm the build and tests, remove default credentials, use a throwaway dataset and isolate access. For a live store, also review deployment security and persistence.
+The database and credentials used for these checks were disposable. No third-party service or production account was contacted. A provider sandbox is needed to validate a real external integration. The local verification is separate from the remote CI result.

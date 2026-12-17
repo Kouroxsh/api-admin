@@ -5,14 +5,22 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 )
 
-const testKey = "demo-secret-key"
-const testAdminPassword = "admin-demo"
+const testKey = "test-api-key"
+const testAdminPassword = "test-admin-password"
+
+func TestMain(m *testing.M) {
+	// Test-only values: production must supply both credentials.
+	apiKey = testKey
+	adminPassword = testAdminPassword
+	os.Exit(m.Run())
+}
 
 // newTestServer builds the full mux (same as main) with a fresh
 // throwaway SQLite database.

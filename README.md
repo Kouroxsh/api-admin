@@ -2,21 +2,24 @@
 
 Backend for a small shop in Go: an API for products and orders, a SQLite database, and an admin panel that shows orders and changes their status.
 
-## Demo walkthrough
+## Demo
 
-[Architecture, local run instructions and verification status](docs/DEMO.md).
+![Actual shop admin running locally with sample data](docs/admin-desktop.png)
 
-![Shop API architecture](docs/preview.png)
+[Mobile screenshot](docs/admin-mobile.png) · [Walkthrough and verification](docs/DEMO.md)
 
 ## Run
 
 Requires Go 1.26.
 
 ```bash
+export API_KEY="$(openssl rand -hex 32)"
+export ADMIN_PASSWORD="$(openssl rand -hex 16)"
+printf "Local admin password: %s\n" "$ADMIN_PASSWORD"
 go run .
 ```
 
-The server starts on `http://localhost:8080` and seeds itself with three products and two sample orders. The admin panel is at `http://localhost:8080/admin` (default password: `admin-demo`).
+The server starts on `http://localhost:8080` and seeds itself with three products and two sample orders. The admin panel is at `http://localhost:8080/admin` (use the password you exported).
 
 Try changing a sample order's status in the admin panel and checking the corresponding product stock.
 
@@ -63,7 +66,7 @@ All responses share one shape: `{"ok": true, "data": ...}` or `{"ok": false, "er
 An example:
 
 ```bash
-curl -H "X-API-Key: demo-secret-key" http://localhost:8080/api/products
+curl -H "X-API-Key: $API_KEY" http://localhost:8080/api/products
 ```
 
 ```json
@@ -74,13 +77,13 @@ curl -H "X-API-Key: demo-secret-key" http://localhost:8080/api/products
 
 | Variable | Default | What it changes |
 | --- | --- | --- |
-| `ADDR` | `:8080` | Address the server listens on |
+| `ADDR` | `127.0.0.1:8080` | Address the server listens on |
 | `DB_PATH` | `shop.db` | Path of the database file |
-| `API_KEY` | `demo-secret-key` | API key for `/api/*` |
-| `ADMIN_PASSWORD` | `admin-demo` | Password for the admin panel |
+| `API_KEY` | Required | API key for `/api/*` |
+| `ADMIN_PASSWORD` | Required | Password for the admin panel |
 
-Defaults are only for running the sample on your own machine; change them for any other use.
+Credentials are required. The default listener and Docker port mapping are loopback-only. Do not expose this sample directly to the internet.
 
 ## What it's not
 
-A sample project, not a production-ready system. One SQLite file, one admin, one fixed API key. No HTTPS. Admin login is rate-limited and dashboard forms are protected with a CSRF token. Its Docker image was not built on the machine where this sample was made (pulling the base image from Docker Hub was blocked there); the build runs on GitHub Actions.
+A sample project, not a production-ready system. One SQLite file, one admin, one fixed API key. No HTTPS. Admin login is rate-limited and dashboard forms are protected with a CSRF token. Its Docker image was not built on the machine where this sample was made (pulling the base image from Docker Hub was blocked there); the workflow is configured in GitHub Actions.
